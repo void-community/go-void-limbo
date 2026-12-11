@@ -78,6 +78,14 @@ func main() {
 		return
 	}
 
+	// And one for the key exchange a login from 26.4 on is encrypted by, which
+	// has no use for the RSA key above.
+	exchangeKey, err := auth.NewExchangeKey()
+	if err != nil {
+		slog.Error("failed to generate the server's exchange key", "err", err)
+		return
+	}
+
 	encryptionEnabled := config.EncryptionEnabled()
 
 	// The two settings answer different questions, so neither overrules the
@@ -117,6 +125,7 @@ func main() {
 		GameData:          gameData,
 		World:             lobby,
 		KeyPair:           keyPair,
+		ExchangeKey:       exchangeKey,
 		SessionServer:     auth.NewSessionServer(),
 		Description:       config.Description(),
 		GameMode:          config.GameMode(),

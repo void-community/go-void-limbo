@@ -12,8 +12,9 @@ import (
 	"github.com/Shonz1/go-void-limbo/types"
 )
 
-// encodeClientbound is what a packet writes at 26.3, which is the only
-// version it knows how to be and the input every downgrade starts from.
+// encodeClientbound is what a packet writes at 26.4, which is the only
+// version it knows how to be and the input the 26.4 step's downgrades start
+// from. The helpers below it fold that step in for every test further down.
 func encodeClientbound(t *testing.T, packet types.ClientboundPacket) []byte {
 	t.Helper()
 
@@ -34,7 +35,7 @@ func encodeClientbound(t *testing.T, packet types.ClientboundPacket) []byte {
 func encodePlayLogin(t *testing.T, packet *play.LoginClientboundPacket) []byte {
 	t.Helper()
 
-	return encodeClientbound(t, packet)
+	return runTransformer(t, DowngradePlayLoginTo26_3, encodeClientbound(t, packet))
 }
 
 // The previous game mode is the one field the step rewrites, and it sits eight
@@ -69,7 +70,6 @@ func TestDowngradePlayLoginTo26_2RespellsThePreviousGameMode(t *testing.T) {
 				SpawnInfo: play.SpawnInfo{
 					DimensionTypeId:  3,
 					Dimension:        "minecraft:the_nether",
-					HashedSeed:       -1,
 					GameMode:         types.GameModeCreative,
 					PreviousGameMode: c.previous,
 					IsFlat:           true,

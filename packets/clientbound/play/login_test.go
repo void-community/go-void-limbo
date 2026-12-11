@@ -62,10 +62,8 @@ func TestLoginClientboundPacketEncode(t *testing.T) {
 		SpawnInfo: SpawnInfo{
 			DimensionTypeId:  1,
 			Dimension:        "a:b",
-			HashedSeed:       0x0102030405060708,
 			GameMode:         types.GameModeSpectator,
 			PreviousGameMode: types.GameModeAdventure,
-			IsDebug:          true,
 			IsFlat:           false,
 			DeathLocation:    &GlobalPos{Dimension: "c:d", Position: BlockPos{X: 1, Y: 2, Z: 3}},
 			PortalCooldown:   5,
@@ -89,10 +87,8 @@ func TestLoginClientboundPacketEncode(t *testing.T) {
 		0x00,                // do limited crafting
 		0x01,                // dimension type id
 		0x03, 'a', ':', 'b', // dimension
-		0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, // hashed seed
 		0x03,                // spectator
 		0x03,                // previous mode, adventure, as one more than its number
-		0x01,                // is debug
 		0x00,                // is flat
 		0x01,                // a death location follows
 		0x03, 'c', ':', 'd', // its dimension
@@ -130,12 +126,10 @@ func TestLoginClientboundPacketEncodeWithoutDeathLocation(t *testing.T) {
 		0x00,                // do limited crafting
 		0x00,                // dimension type id
 		0x03, 'a', ':', 'b', // dimension
-		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // hashed seed
 		0x03, // spectator
 		// The absent previous mode is a zero the client reads as none, every
 		// mode of its own sitting one above its number.
 		0x00,
-		0x00, // is debug
 		0x00, // is flat
 		0x00, // no death location, and so nothing follows it
 		0x00, // portal cooldown
@@ -161,7 +155,7 @@ func TestLoginClientboundPacketString(t *testing.T) {
 		},
 	}
 
-	want := "LoginClientboundPacket{EntityId:1 Hardcore:false Dimensions:[minecraft:overworld] MaxPlayers:0 ViewDistance:2 SimulationDistance:0 ReducedDebugInfo:false ShowDeathScreen:false DoLimitedCrafting:false SpawnInfo:SpawnInfo{DimensionTypeId:0 Dimension:minecraft:overworld HashedSeed:0 GameMode:spectator PreviousGameMode:none IsDebug:false IsFlat:false DeathLocation:none PortalCooldown:0 SeaLevel:0} OnlineMode:false EnforcesSecureChat:false}"
+	want := "LoginClientboundPacket{EntityId:1 Hardcore:false Dimensions:[minecraft:overworld] MaxPlayers:0 ViewDistance:2 SimulationDistance:0 ReducedDebugInfo:false ShowDeathScreen:false DoLimitedCrafting:false SpawnInfo:SpawnInfo{DimensionTypeId:0 Dimension:minecraft:overworld GameMode:spectator PreviousGameMode:none IsFlat:false DeathLocation:none PortalCooldown:0 SeaLevel:0} OnlineMode:false EnforcesSecureChat:false}"
 	if got := p.String(); got != want {
 		t.Errorf("String() = %q, want %q", got, want)
 	}

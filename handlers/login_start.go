@@ -45,6 +45,13 @@ func HandleLoginStartServerboundPacket(client types.Client, packet types.Serverb
 		return fmt.Errorf("expected *login.LoginStartServerboundPacket, got %T", packet)
 	}
 
+	// A connection logs in once. A second login start would put a new claim
+	// over a profile that may by now be the one Mojang vouched for, or the
+	// one a login success already went out under.
+	if err := client.BeginLogin(); err != nil {
+		return err
+	}
+
 	// What the client says about itself, which is worth nothing until Mojang
 	// confirms it and is replaced wholesale when Mojang does. It is kept because
 	// the session server is asked about the client by the name it logged in

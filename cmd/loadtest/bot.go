@@ -14,10 +14,10 @@ import (
 	"time"
 )
 
-// The protocol version the bots handshake as. 777 is Minecraft 26.3, the latest
+// The protocol version the bots handshake as. 778 is Minecraft 26.4, the latest
 // version this limbo speaks, so a bot is a client the server has no reason to
 // turn away.
-const protocolVersion = 777
+const protocolVersion = 778
 
 // The spawn the limbo teleports a joining player to, which is where a bot's
 // position updates wander around. It has to match the server's own spawn so the
@@ -40,9 +40,9 @@ const (
 	configFinish    = 0x03
 	configKeepAlive = 0x04
 
-	playKeepAlive      = 0x2D
-	playLogin          = 0x32
-	playPlayerPosition = 0x49
+	playKeepAlive      = 0x2E
+	playLogin          = 0x33
+	playPlayerPosition = 0x4A
 )
 
 // The serverbound packet ids a bot sends. These are the ids the limbo resolves
@@ -81,9 +81,11 @@ type bot struct {
 	// must not interleave with a frame from the other.
 	writeMu sync.Mutex
 
-	// compressed is set once the server announces a compression threshold, from
-	// which point every frame carries a data-length prefix.
-	compressed bool
+	// compressionAnnounced is set when the server announces a compression
+	// threshold, and compressed once the login success after it has been
+	// acknowledged, from which point every frame carries a data-length prefix.
+	compressionAnnounced bool
+	compressed           bool
 
 	// movesPerSecond is how many position updates the bot streams once it has
 	// joined, which is the load this test is really about.
@@ -164,14 +166,19 @@ func (b *bot) run(stop <-chan struct{}, onJoin func()) error {
 		case phaseLogin:
 			switch id {
 			case loginSetCompress:
+				// 26.4 only notes the threshold here. The framing changes
+				// once the login success has been acknowledged, below.
 				threshold, _, _ := readVarInt(bytes.NewReader(body))
-				b.compressed = threshold >= 0
+				b.compressionAnnounced = threshold >= 0
 			case loginSuccess:
 				// Acknowledge the success, which is what moves both ends into
-				// configuration.
+				// configuration. The acknowledgement is the last packet framed
+				// the plain way; everything after it, either way, is framed for
+				// the threshold the server announced.
 				if err := b.write(sbLoginAcknowledged, nil); err != nil {
 					return err
 				}
+				b.compressed = b.compressionAnnounced
 				b.phase = phaseConfig
 			case loginDisconnect:
 				return fmt.Errorf("disconnected during login")

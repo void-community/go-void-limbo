@@ -125,6 +125,28 @@ func (s *MinecraftStream) Flush() error {
 // response and the reply to it, so there is rarely anything there, but a frame
 // lost to a read that came a moment early is a connection that never recovers.
 func (s *MinecraftStream) EnableEncryption(secret []byte) error {
+	return s.enableEncryption(StreamCipherKey{Key: secret, Iv: secret}, StreamCipherKey{Key: secret, Iv: secret}, "shared secret")
+}
+
+// StreamCipherKey is what one direction of an encrypted connection is under:
+// the AES key and the initialization vector its cipher starts from.
+type StreamCipherKey struct {
+	Key []byte
+	Iv  []byte
+}
+
+// EnableEncryptionWithKeys puts every byte the connection carries from here
+// on under AES, each direction under a key and an initialization vector of
+// its own. It is what a login that agreed its keys rather than sending a
+// secret ends in: 26.4 derives a key for each direction, and draws the two
+// vectors rather than reusing a key as one.
+//
+// Everything EnableEncryption says about the buffering holds here too.
+func (s *MinecraftStream) EnableEncryptionWithKeys(read, write StreamCipherKey) error {
+	return s.enableEncryption(read, write, "session key")
+}
+
+func (s *MinecraftStream) enableEncryption(read, write StreamCipherKey, what string) error {
 	if s.conn == nil {
 		return errors.New("the stream is not on a connection")
 	}
@@ -133,13 +155,20 @@ func (s *MinecraftStream) EnableEncryption(secret []byte) error {
 		return errors.New("encryption is already enabled")
 	}
 
-	block, err := aes.NewCipher(secret)
+	readBlock, err := aes.NewCipher(read.Key)
 	if err != nil {
-		return fmt.Errorf("invalid shared secret: %w", err)
+		return fmt.Errorf("invalid %s: %w", what, err)
 	}
 
-	if len(secret) != block.BlockSize() {
-		return fmt.Errorf("shared secret is %d bytes, which is not the %d byte initialization vector the cipher needs", len(secret), block.BlockSize())
+	writeBlock, err := aes.NewCipher(write.Key)
+	if err != nil {
+		return fmt.Errorf("invalid %s: %w", what, err)
+	}
+
+	for _, key := range []StreamCipherKey{read, write} {
+		if len(key.Iv) != readBlock.BlockSize() {
+			return fmt.Errorf("%s is %d bytes, which is not the %d byte initialization vector the cipher needs", what, len(key.Iv), readBlock.BlockSize())
+		}
 	}
 
 	// Anything still waiting to be written was meant to travel plain, and
@@ -153,7 +182,7 @@ func (s *MinecraftStream) EnableEncryption(secret []byte) error {
 		return err
 	}
 
-	decrypter := newCfb8(block, secret, true)
+	decrypter := newCfb8(readBlock, read.Iv, true)
 
 	buffered := make([]byte, len(pending))
 	decrypter.XORKeyStream(buffered, pending)
@@ -161,7 +190,7 @@ func (s *MinecraftStream) EnableEncryption(secret []byte) error {
 	preEncrypted := bytes.NewReader(buffered)
 
 	reader := bufio.NewReaderSize(io.MultiReader(preEncrypted, cipher.StreamReader{S: decrypter, R: s.conn}), connBufferSize)
-	writer := bufio.NewWriterSize(cipher.StreamWriter{S: newCfb8(block, secret, false), W: s.conn}, connBufferSize)
+	writer := bufio.NewWriterSize(cipher.StreamWriter{S: newCfb8(writeBlock, write.Iv, false), W: s.conn}, connBufferSize)
 
 	s.reader = reader
 	s.readDecrypter = decrypter

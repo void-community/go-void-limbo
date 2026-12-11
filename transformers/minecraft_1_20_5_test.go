@@ -190,9 +190,9 @@ func encodePlayLoginHead(t *testing.T, packet *play.LoginClientboundPacket) []by
 	}
 
 	// An empty spawn info encodes as a var int 0, an empty string (one byte
-	// of length), a long, two bytes, three booleans and two var ints; then
-	// the two flags after it. None of it is the head.
-	spawnInfoAndFlags := 1 + 1 + 8 + 2 + 3 + 2 + 2
+	// of length), two var ints for the modes, two booleans and two var ints;
+	// then the two flags after it. None of it is the head.
+	spawnInfoAndFlags := 1 + 1 + 2 + 2 + 2 + 2
 
 	return buf.Bytes()[:buf.Len()-spawnInfoAndFlags]
 }
@@ -247,11 +247,11 @@ func TestDowngradeAddEntityTo1_20_3RenumbersThePlayer(t *testing.T) {
 		Z:            3,
 	}
 
-	sent := encodeAddEntity(t, &packet)
+	sent := encodeClientbound(t, &packet)
 	got := runTransformer(t, DowngradeAddEntityTo1_20_3, sent)
 
 	packet.EntityTypeId = playerEntityType1_20_3
-	want := encodeAddEntity(t, &packet)
+	want := encodeClientbound(t, &packet)
 
 	if !bytes.Equal(got, want) {
 		t.Errorf("to 1.20.3 = % x\nwant = % x", got, want)

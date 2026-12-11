@@ -27,6 +27,7 @@ type Config struct {
 	PacketRegistry *protocol.Registry
 	GameData       *gamedata.Provider
 	KeyPair        *auth.KeyPair
+	ExchangeKey    *auth.ExchangeKey
 	SessionServer  client.SessionServer
 
 	// World is the world a joined connection is shown, and nil on a server
@@ -64,6 +65,7 @@ type Server struct {
 	gameRegistries *gamedata.Provider
 	world          client.WorldProvider
 	keyPair        *auth.KeyPair
+	exchangeKey    *auth.ExchangeKey
 	sessionServer  client.SessionServer
 
 	// status is the whole of what the status phase answers with.
@@ -104,6 +106,7 @@ func New(cfg Config) *Server {
 		gameRegistries:    cfg.GameData,
 		world:             cfg.World,
 		keyPair:           cfg.KeyPair,
+		exchangeKey:       cfg.ExchangeKey,
 		sessionServer:     cfg.SessionServer,
 		status:            status{description: cfg.Description},
 		playerSync:        client.NewPlayerSync(),
@@ -183,6 +186,7 @@ func (s *Server) handleConnection(conn net.Conn) {
 		GameMode:          s.gameMode,
 		PlayerSync:        s.playerSync,
 		KeyPair:           s.keyPair,
+		ExchangeKey:       s.exchangeKey,
 		SessionServer:     s.sessionServer,
 		Status:            &s.status,
 		EncryptionEnabled: s.encryptionEnabled,

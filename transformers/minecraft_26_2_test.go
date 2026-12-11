@@ -86,7 +86,6 @@ func TestDowngradePlayLoginTo26_1(t *testing.T) {
 				SpawnInfo: play.SpawnInfo{
 					DimensionTypeId: 3,
 					Dimension:       "minecraft:the_nether",
-					HashedSeed:      -1,
 					GameMode:        types.GameModeCreative,
 					IsFlat:          true,
 					DeathLocation: &play.GlobalPos{
@@ -156,22 +155,13 @@ func TestDowngradePlayLoginTo26_1RefusesATruncatedBody(t *testing.T) {
 	}
 }
 
-// encodeLoginSuccess is what the login success packet writes at 26.2.
+// encodeLoginSuccess is the login success as a 26.3 client is sent it: what
+// the packet writes at 26.4, carried one step down, which is the input every
+// downgrade below the 26.4 step starts from.
 func encodeLoginSuccess(t *testing.T, packet *login.LoginSuccessClientboundPacket) []byte {
 	t.Helper()
 
-	buf := new(bytes.Buffer)
-	stream := streams.NewMinecraftStreamFromBuffer(buf)
-
-	if err := packet.Encode(stream); err != nil {
-		t.Fatalf("failed to encode: %v", err)
-	}
-
-	if err := stream.Flush(); err != nil {
-		t.Fatalf("failed to flush: %v", err)
-	}
-
-	return buf.Bytes()
+	return runTransformer(t, DowngradeLoginSuccessTo26_3, encodeClientbound(t, packet))
 }
 
 func downgradeLoginSuccess(t *testing.T, body []byte) []byte {

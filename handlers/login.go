@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"fmt"
+	"github.com/Shonz1/go-void-limbo/auth"
 	clientboundLogin "github.com/Shonz1/go-void-limbo/packets/clientbound/login"
 	"github.com/Shonz1/go-void-limbo/types"
 )
@@ -24,7 +25,30 @@ const compressionThreshold = 256
 // and then encrypts everything after that, so a packet sent alongside is one that
 // arrives in a framing the client has already stopped reading for. Compression is
 // announced later, once the cipher is on.
+//
+// From 26.4 on the question is put another way. There is no secret for the
+// client to pick: the server sends an X25519 key and a salt, the client
+// answers with a key of its own, and both derive the connection's keys from
+// the two. The request for that is the key packet, which goes out under the
+// id the encryption request had, and what follows it is in key.go.
 func askForEncryption(client types.Client) error {
+	if client.ProtocolVersion().ExchangesSessionKeys() {
+		salt, publicKey, err := client.BeginKeyExchange()
+		if err != nil {
+			return fmt.Errorf("failed to begin the key exchange: %w", err)
+		}
+
+		return client.WritePacket(&clientboundLogin.KeyClientboundPacket{
+			Salt:      salt,
+			ServerId:  auth.ExchangeServerName,
+			PublicKey: publicKey,
+
+			// As below: a limbo that took the client's word for who it is
+			// would be a limbo anyone can enter under anyone's name.
+			ShouldAuthenticate: true,
+		})
+	}
+
 	publicKey, verifyToken, err := client.BeginEncryption()
 	if err != nil {
 		return fmt.Errorf("failed to begin encryption: %w", err)
@@ -67,15 +91,28 @@ func completeLogin(client types.Client, profile types.GameProfile) error {
 	// connection will ever send. A client from before there was a threshold to
 	// announce -- 1.7.6 or 1.7.2 -- is announced nothing, and everything it is sent goes
 	// out as it is: see HasCompression.
-	if client.ProtocolVersion().HasCompression() {
-		if err := client.EnableCompression(compressionThreshold); err != nil {
-			return fmt.Errorf("failed to enable compression: %w", err)
-		}
-	}
-
+	//
+	// A client from 26.4 on is announced the threshold and goes on reading the
+	// plain way: its login success says compression is among what starts once
+	// the packet is acknowledged, and the acknowledgement is where this end
+	// starts too. See HandleLoginAcknowledgedServerboundPacket.
 	loginSuccess := clientboundLogin.LoginSuccessClientboundPacket{
 		Profile:   profile,
 		SessionId: sessionId,
+	}
+
+	switch {
+	case !client.ProtocolVersion().HasCompression():
+	case client.ProtocolVersion().DefersCompression():
+		if err := client.AnnounceCompression(compressionThreshold); err != nil {
+			return fmt.Errorf("failed to announce compression: %w", err)
+		}
+
+		loginSuccess.Options |= clientboundLogin.ConnectionOptionCompression
+	default:
+		if err := client.EnableCompression(compressionThreshold); err != nil {
+			return fmt.Errorf("failed to enable compression: %w", err)
+		}
 	}
 
 	if err := client.WritePacket(&loginSuccess); err != nil {

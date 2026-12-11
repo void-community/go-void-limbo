@@ -23,6 +23,12 @@ import (
 // through several points in one tick, and nothing here does. 26.2 and every
 // version before it read the point and then the delta movement the entity is
 // left with, which the 26.3 step puts back as zero.
+//
+// 26.4 put the head's yaw in, between the pitch and the ground flag, so that
+// a teleported entity's head lands where its body does instead of waiting on
+// a rotate head packet. No version before has the field, and the 26.4 step
+// takes it off: a client on one of those turns the head by the rotate head
+// packet that goes out beside this one either way.
 type EntityPositionSyncClientboundPacket struct {
 	EntityId int32
 
@@ -33,6 +39,9 @@ type EntityPositionSyncClientboundPacket struct {
 	Yaw   float32
 	Pitch float32
 
+	// HeadYaw is which way the head faces, in the same degrees as Yaw.
+	HeadYaw float32
+
 	OnGround bool
 }
 
@@ -41,8 +50,8 @@ type EntityPositionSyncClientboundPacket struct {
 const positionPathLinear int32 = 0
 
 func (p *EntityPositionSyncClientboundPacket) String() string {
-	return fmt.Sprintf("EntityPositionSyncClientboundPacket{EntityId:%d X:%g Y:%g Z:%g Yaw:%g Pitch:%g OnGround:%t}",
-		p.EntityId, p.X, p.Y, p.Z, p.Yaw, p.Pitch, p.OnGround)
+	return fmt.Sprintf("EntityPositionSyncClientboundPacket{EntityId:%d X:%g Y:%g Z:%g Yaw:%g Pitch:%g HeadYaw:%g OnGround:%t}",
+		p.EntityId, p.X, p.Y, p.Z, p.Yaw, p.Pitch, p.HeadYaw, p.OnGround)
 }
 
 func (p *EntityPositionSyncClientboundPacket) Encode(ms *streams.MinecraftStream) error {
@@ -71,6 +80,10 @@ func (p *EntityPositionSyncClientboundPacket) Encode(ms *streams.MinecraftStream
 	}
 
 	if err := ms.WriteFloat(p.Pitch); err != nil {
+		return err
+	}
+
+	if err := ms.WriteFloat(p.HeadYaw); err != nil {
 		return err
 	}
 

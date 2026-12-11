@@ -85,7 +85,12 @@ type blockStateProperty struct {
 // blockStatesFiles is the table each version loads, keyed the way the registry
 // data files are.
 //
-// 26.2 carries its own table below 26.3's: 777 is where the poplar wood
+// 26.3 carries its own table below 26.4's: 778 is where the calcite, packed
+// ice brick and snow brick sets, the brittle ice, the ice crystal and the
+// icicle landed, twenty-five blocks in all, and where the jukebox gained a
+// playlist mode, so 26.3 numbers 35,723 states to 26.4's 37,840. A world's
+// jukebox that names no playlist mode takes the default, as any property a
+// palette leaves out does. 26.2 carries its own table below 26.3's: 777 is where the poplar wood
 // set, the wool and concrete slabs and stairs of every colour, the red
 // shrub, the shelf mushroom and the straw bed landed, ninety blocks in all
 // with no property changed on any older one, so 26.2 numbers 32,366 states
@@ -232,6 +237,7 @@ var blockStatesFiles = map[types.ProtocolId]string{
 	types.ProtocolVersions.MINECRAFT_26_1.ID:    "blockstates_minecraft_26_1.json",
 	types.ProtocolVersions.MINECRAFT_26_2.ID:    "blockstates_minecraft_26_2.json",
 	types.ProtocolVersions.MINECRAFT_26_3.ID:    "blockstates_minecraft_26_3.json",
+	types.ProtocolVersions.MINECRAFT_26_4.ID:    "blockstates_minecraft_26_4.json",
 }
 
 // blockIdsFiles is the block id file each version from before the

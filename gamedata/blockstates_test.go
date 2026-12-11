@@ -67,6 +67,7 @@ func TestBlockStatesForEverySupportedVersion(t *testing.T) {
 		types.ProtocolVersions.MINECRAFT_26_1.ID:    29873,
 		types.ProtocolVersions.MINECRAFT_26_2.ID:    32366,
 		types.ProtocolVersions.MINECRAFT_26_3.ID:    35723,
+		types.ProtocolVersions.MINECRAFT_26_4.ID:    37840,
 	}
 
 	for _, version := range types.SupportedProtocolVersions {

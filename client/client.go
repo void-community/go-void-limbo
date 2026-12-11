@@ -95,9 +95,13 @@ type Config struct {
 	// client by hand gets.
 	PlayerSync *PlayerSync
 
-	// KeyPair and SessionServer are shared by every connection: one key is
-	// generated for the process, and one client talks to Mojang for all of them.
+	// KeyPair, ExchangeKey and SessionServer are shared by every connection:
+	// one key of each kind is generated for the process, and one client talks
+	// to Mojang for all of them. The RSA key is what a login before 26.4 sends
+	// its secret under, and the exchange key is what one from 26.4 on agrees
+	// its keys with.
 	KeyPair       *auth.KeyPair
+	ExchangeKey   *auth.ExchangeKey
 	SessionServer SessionServer
 
 	// Status is what a ping on this connection is answered from, and is the one
@@ -144,6 +148,7 @@ type Client struct {
 	// keyPair and sessionServer are shared by every connection: one key is
 	// generated for the process, and one client talks to Mojang for all of them.
 	keyPair       *auth.KeyPair
+	exchangeKey   *auth.ExchangeKey
 	sessionServer SessionServer
 
 	// encryptionEnabled is the setting the server was started with, and never
@@ -209,6 +214,18 @@ type Client struct {
 	verifyToken  []byte
 	sharedSecret []byte
 
+	// exchangeSalt is the salt a key packet went out with, and exchangeBegun
+	// says one did: a salt may be any number, zero included. sessionKeys is
+	// what the exchange derived once the client answered, and
+	// sessionAuthenticated says the session server recognized the login those
+	// keys name, which is what has to be true before the connection is put
+	// under them. A connection takes one of the two logins and never both:
+	// the fields above are a login before 26.4, and these are one from it on.
+	exchangeSalt         int64
+	exchangeBegun        bool
+	sessionKeys          *auth.SessionKeys
+	sessionAuthenticated bool
+
 	// pendingKeepAlive is the id of the keep alive the client has not answered
 	// yet, or zero when the server is not waiting on one.
 	pendingKeepAlive int64
@@ -246,6 +263,19 @@ type Client struct {
 	// threshold sent, nothing framed for one.
 	compressionEnabled   bool
 	compressionThreshold int32
+
+	// loginStarted says the client has sent its login start, which it may do
+	// once.
+	loginStarted bool
+
+	// loginSucceeded says the login success packet has gone out, which is what
+	// makes the client's acknowledgement of it an answer to something.
+	loginSucceeded bool
+
+	// compressionAnnounced says a client that defers compression has been
+	// told the threshold and has not started framing for it yet: the
+	// threshold is in compressionThreshold, waiting on ApplyCompression.
+	compressionAnnounced bool
 }
 
 // New builds the client for a connection the server just accepted, at the
@@ -264,6 +294,7 @@ func New(conn net.Conn, cfg Config) *Client {
 		gameMode:          cfg.GameMode,
 		playerSync:        cfg.PlayerSync,
 		keyPair:           cfg.KeyPair,
+		exchangeKey:       cfg.ExchangeKey,
 		sessionServer:     cfg.SessionServer,
 		status:            cfg.Status,
 		encryptionEnabled: cfg.EncryptionEnabled,
@@ -306,7 +337,7 @@ func (c *Client) EnableCompression(threshold int32) error {
 		return fmt.Errorf("invalid compression threshold: %d", threshold)
 	}
 
-	if c.compressionEnabled {
+	if c.compressionEnabled || c.compressionAnnounced {
 		return errors.New("compression is already enabled")
 	}
 
@@ -316,6 +347,50 @@ func (c *Client) EnableCompression(threshold int32) error {
 
 	c.compressionEnabled = true
 	c.compressionThreshold = threshold
+
+	return nil
+}
+
+// AnnounceCompression tells the client the threshold without framing anything
+// for it yet, which is all the packet means to a client that defers
+// compression: see types.ProtocolVersion.DefersCompression.
+func (c *Client) AnnounceCompression(threshold int32) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if threshold < 0 {
+		return fmt.Errorf("invalid compression threshold: %d", threshold)
+	}
+
+	if c.compressionEnabled || c.compressionAnnounced {
+		return errors.New("compression is already enabled")
+	}
+
+	if err := c.writePacket(&clientboundLogin.SetCompressionClientboundPacket{Threshold: threshold}); err != nil {
+		return err
+	}
+
+	c.compressionAnnounced = true
+	c.compressionThreshold = threshold
+
+	return nil
+}
+
+// ApplyCompression starts framing for the threshold AnnounceCompression sent,
+// in both directions at once. It is called on reading the client's login
+// acknowledgement, which is the last packet the client frames the plain way,
+// and before anything is written back, since the client reads everything
+// after its login success as compressed.
+func (c *Client) ApplyCompression() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if !c.compressionAnnounced {
+		return errors.New("no compression threshold was announced")
+	}
+
+	c.compressionAnnounced = false
+	c.compressionEnabled = true
 
 	return nil
 }
@@ -464,7 +539,7 @@ func (c *Client) BeginEncryption() ([]byte, []byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if c.verifyToken != nil || c.sharedSecret != nil {
+	if c.verifyToken != nil || c.sharedSecret != nil || c.exchangeBegun {
 		return nil, nil, errors.New("encryption has already been requested")
 	}
 
@@ -543,6 +618,10 @@ func (c *Client) CompleteEncryption(sharedSecret, verifyToken []byte) error {
 // the same secret and the same key before it answered the encryption request, so
 // a session server that recognizes this one is a session server that saw the
 // same client on the other side of this connection.
+//
+// A login that exchanged keys is asked about by a digest over the two public
+// keys instead, under a key only the two ends derive, and before the cipher is
+// on rather than after: the answer is what lets it go on.
 func (c *Client) Authenticate() (types.GameProfile, error) {
 	// The session server is on the far side of the internet and answers when it
 	// answers. Holding the lock across that would stop a keep alive going out
@@ -550,13 +629,138 @@ func (c *Client) Authenticate() (types.GameProfile, error) {
 	c.mu.Lock()
 	username := c.profile.Username
 	secret := c.sharedSecret
+	keys := c.sessionKeys
 	c.mu.Unlock()
+
+	if keys != nil {
+		profile, err := c.sessionServer.HasJoined(username, keys.AuthenticationDigest())
+		if err != nil {
+			return types.GameProfile{}, err
+		}
+
+		c.mu.Lock()
+		c.sessionAuthenticated = true
+		c.mu.Unlock()
+
+		return profile, nil
+	}
 
 	if secret == nil {
 		return types.GameProfile{}, errors.New("the connection is not encrypted")
 	}
 
 	return c.sessionServer.HasJoined(username, auth.ServerHash(serverId, secret, c.keyPair.PublicKey()))
+}
+
+// BeginLogin records the one login start a connection may send.
+func (c *Client) BeginLogin() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.loginStarted {
+		return errors.New("the login was already started")
+	}
+
+	c.loginStarted = true
+
+	return nil
+}
+
+// LoginSucceeded reports whether this connection has been sent its login
+// success.
+func (c *Client) LoginSucceeded() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.loginSucceeded
+}
+
+// BeginKeyExchange picks the salt this connection's key packet goes out with,
+// and hands back what that packet has to carry.
+func (c *Client) BeginKeyExchange() (int64, []byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.exchangeKey == nil {
+		return 0, nil, errors.New("the server has no exchange key")
+	}
+
+	if c.exchangeBegun || c.verifyToken != nil || c.sharedSecret != nil {
+		return 0, nil, errors.New("encryption has already been requested")
+	}
+
+	salt, err := auth.NewExchangeSalt()
+	if err != nil {
+		return 0, nil, err
+	}
+
+	c.exchangeSalt = salt
+	c.exchangeBegun = true
+
+	return salt, c.exchangeKey.PublicKey(), nil
+}
+
+// CompleteKeyExchange derives the connection's keys from the client's half of
+// the exchange and checks the digest the client sent with it.
+//
+// The digest is what a verify token was to the older login and more: it is
+// taken over the salt and the server key this connection sent, the name the
+// client logged in under and the version it speaks, so a client whose digest
+// matches is one that answered this connection's key packet and no other, and
+// that read every field of it as it was written.
+//
+// Nothing is encrypted by this. The client starts on being told to, and this
+// end on being told it did: see ApplyEncryption.
+func (c *Client) CompleteKeyExchange(publicKey, signature []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if !c.exchangeBegun {
+		return errors.New("no key exchange was begun")
+	}
+
+	if c.sessionKeys != nil {
+		return errors.New("the key exchange is already complete")
+	}
+
+	keys, err := c.exchangeKey.SessionKeys(int32(c.protocolVersion.ID), c.exchangeSalt, true, c.profile.Username, publicKey)
+	if err != nil {
+		return err
+	}
+
+	if !keys.VerifyIntegrity(signature) {
+		return errors.New("the integrity digest is not the one the session keys produce")
+	}
+
+	c.sessionKeys = keys
+
+	return nil
+}
+
+// ApplyEncryption puts the connection under the keys the exchange derived,
+// each direction under its own.
+//
+// It is refused until the session server has vouched for the login, so that
+// a client acknowledging an apply options packet it was never sent gets no
+// further than one that sent nothing.
+func (c *Client) ApplyEncryption() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.sessionKeys == nil {
+		return errors.New("no key exchange was completed")
+	}
+
+	if !c.sessionAuthenticated {
+		return errors.New("the login was never authenticated")
+	}
+
+	serverToClient, clientToServer := c.sessionKeys.InitializationVectors()
+
+	return c.stream.EnableEncryptionWithKeys(
+		streams.StreamCipherKey{Key: c.sessionKeys.ClientToServerKey(), Iv: clientToServer},
+		streams.StreamCipherKey{Key: c.sessionKeys.ServerToClientKey(), Iv: serverToClient},
+	)
 }
 
 func (c *Client) RegistryPackets() []types.ClientboundPacket {
@@ -804,6 +1008,11 @@ func (c *Client) writePacket(packet types.ClientboundPacket) error {
 	// nothing else of that phase may follow it.
 	if _, ok := packet.(*clientboundConfiguration.FinishConfigurationClientboundPacket); ok {
 		c.configurationFinished = true
+	}
+
+	// And a login success that was sent is a login that was settled.
+	if _, ok := packet.(*clientboundLogin.LoginSuccessClientboundPacket); ok {
+		c.loginSucceeded = true
 	}
 
 	logPacket("packet sent", packet)

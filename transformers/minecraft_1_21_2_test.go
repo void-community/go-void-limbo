@@ -221,21 +221,13 @@ func TestDowngradePlayerPositionTo1_21RefusesWhatItCannotCarry(t *testing.T) {
 	}
 }
 
+// encodeEntityPositionSync is the entity position sync as a 26.3 client is
+// sent it: what the packet writes at 26.4, carried one step down, which is
+// the input every downgrade below the 26.4 step starts from.
 func encodeEntityPositionSync(t *testing.T, packet *play.EntityPositionSyncClientboundPacket) []byte {
 	t.Helper()
 
-	buf := new(bytes.Buffer)
-	stream := streams.NewMinecraftStreamFromBuffer(buf)
-
-	if err := packet.Encode(stream); err != nil {
-		t.Fatalf("Encode() error = %v", err)
-	}
-
-	if err := stream.Flush(); err != nil {
-		t.Fatalf("Flush() error = %v", err)
-	}
-
-	return buf.Bytes()
+	return runTransformer(t, DowngradeEntityPositionSyncTo26_3, encodeClientbound(t, packet))
 }
 
 // What comes out is a 1.21 teleport entity body: id, position, the two

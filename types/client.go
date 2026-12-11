@@ -21,6 +21,21 @@ type ConnectionState interface {
 	// the client about itself and nothing later asks.
 	Profile() GameProfile
 	SetProfile(profile GameProfile)
+
+	// BeginLogin records that the client has sent its login start, and refuses
+	// a second one. The login start is where the client says who it claims to
+	// be, and everything after it settles whether that is so; a client allowed
+	// to say it again part way through could be vouched for under one name
+	// and finish the login under another.
+	BeginLogin() error
+
+	// LoginSucceeded reports whether the login success packet has gone out on
+	// this connection, which is the one thing that says a login was settled:
+	// by Mojang, by a proxy, or on the client's word where that is all there
+	// is. The acknowledgement that moves a client on to configuration is the
+	// client's to send whenever it likes, so it is only worth anything on a
+	// connection this is true of.
+	LoginSucceeded() bool
 }
 
 // PacketWriter sends a packet to the client, framed however far the connection
@@ -79,9 +94,31 @@ type Encrypting interface {
 
 	// Authenticate asks the session server whether the client really is the
 	// account it logged in as, and returns the profile Mojang holds for it.
-	// Only an encrypted connection can be authenticated, since what the session
-	// server is asked about is a hash over the secret encrypting it.
+	// Only a connection that has a secret can be authenticated, since what the
+	// session server is asked about is derived from it: a hash over the secret
+	// encrypting the connection, or from 26.4 on a digest under the keys the
+	// exchange derived.
 	Authenticate() (GameProfile, error)
+
+	// BeginKeyExchange starts the key exchange a login from 26.4 on is
+	// encrypted by, and returns what the key packet has to carry: a salt
+	// picked for this connection, and the server's X25519 public key. A
+	// connection can only begin one, and not after an encryption request.
+	BeginKeyExchange() (salt int64, publicKey []byte, err error)
+
+	// CompleteKeyExchange takes the two fields of the client's key packet,
+	// derives the connection's keys from the client's public key and refuses
+	// a digest that those keys do not produce. Nothing is encrypted yet:
+	// Authenticate comes next, and ApplyEncryption only when the client has
+	// acknowledged being told to encrypt.
+	CompleteKeyExchange(publicKey, signature []byte) error
+
+	// ApplyEncryption puts the connection under the keys the exchange
+	// derived. The client encrypts everything after its acknowledgement of the
+	// apply options packet, so this happens on reading that and before
+	// anything is written back. It is refused on a connection whose login the
+	// session server has not vouched for.
+	ApplyEncryption() error
 }
 
 // Forwarding is the account a proxy vouched for, however it arrived: written
@@ -145,6 +182,17 @@ type Compressing interface {
 	// Only the login phase has a packet to announce it with, so this can only
 	// be called there, and only once.
 	EnableCompression(threshold int32) error
+
+	// AnnounceCompression tells a client that defers compression the
+	// threshold, and frames nothing for it: such a client goes on reading and
+	// writing the plain way until its login success is acknowledged. See
+	// ProtocolVersion.DefersCompression.
+	AnnounceCompression(threshold int32) error
+
+	// ApplyCompression frames everything from here on for the threshold that
+	// was announced. It is called on reading the login acknowledgement, the
+	// last packet such a client frames the plain way.
+	ApplyCompression() error
 }
 
 // KeepAliveConfirmer records the client's side of the keep alive exchange.
