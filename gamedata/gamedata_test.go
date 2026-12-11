@@ -450,7 +450,7 @@ func TestDefaultProviderCoversTheSupportedVersion(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	packets := provider.PacketsFor(types.ProtocolVersions.MINECRAFT_26_3)
+	packets := provider.PacketsFor(types.ProtocolVersions.MINECRAFT_26_4)
 	if len(packets) == 0 {
 		t.Fatal("expected registry packets for the supported protocol version")
 	}
@@ -481,7 +481,7 @@ func TestDefaultProviderCoversTheSupportedVersion(t *testing.T) {
 // mid-join and reports it as a missing element.
 func TestCrossRegistryReferencesResolve(t *testing.T) {
 	entries := map[string]map[string]bool{}
-	for _, registry := range mustLoadRegistries(t, registriesMinecraft26_3) {
+	for _, registry := range mustLoadRegistries(t, registriesMinecraft26_4) {
 		names := make(map[string]bool, len(registry.Entries))
 		for _, entry := range registry.Entries {
 			names[entry.Name] = true
@@ -514,7 +514,7 @@ func TestDefaultProviderSendsTagsLast(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	packets := provider.PacketsFor(types.ProtocolVersions.MINECRAFT_26_3)
+	packets := provider.PacketsFor(types.ProtocolVersions.MINECRAFT_26_4)
 	if len(packets) < 2 {
 		t.Fatalf("expected registries and a tags packet, got %d packets", len(packets))
 	}
@@ -559,7 +559,7 @@ func TestEncodeTags(t *testing.T) {
 // TestDefaultProviderEntriesRoundTrip decodes what the provider produced, so a
 // definition that encodes but is structurally wrong does not pass unnoticed.
 func TestDefaultProviderEntriesRoundTrip(t *testing.T) {
-	for _, registry := range mustLoadRegistries(t, registriesMinecraft26_3) {
+	for _, registry := range mustLoadRegistries(t, registriesMinecraft26_4) {
 		for _, entry := range registry.Entries {
 			if entry.Data == nil {
 				continue
@@ -3248,5 +3248,139 @@ func TestTagsFor26_1DeclareTheNamesThatVersionAsksFor(t *testing.T) {
 
 	if !newer["minecraft:concrete_powders"] {
 		t.Error("26.2 is not sent minecraft:concrete_powders, which it asks for")
+	}
+}
+
+// What 26.4 adds is what 26.3 must not be sent: the two registries 26.4 began
+// to synchronize are registries a 26.3 client has never heard of, and a
+// registry it does not expect is not one it skips.
+func TestRegistriesFor26_3LeaveOutWhat26_4Added(t *testing.T) {
+	registries := map[string]bool{}
+	for _, registry := range mustLoadRegistries(t, registriesMinecraft26_3) {
+		registries[registry.Name] = true
+	}
+
+	latest := map[string]bool{}
+	for _, registry := range mustLoadRegistries(t, registriesMinecraft26_4) {
+		latest[registry.Name] = true
+	}
+
+	for _, name := range []string{"minecraft:block_sound_set", "minecraft:dispense_behavior"} {
+		if registries[name] {
+			t.Errorf("26.3 is sent %s, which it does not synchronize", name)
+		}
+
+		if !latest[name] {
+			t.Errorf("26.4 is not sent %s, which it synchronizes", name)
+		}
+	}
+
+	if got, want := len(latest), 34; got != want {
+		t.Errorf("26.4 is sent %d registries, want the %d it synchronizes", got, want)
+	}
+
+	if got, want := len(registries), 32; got != want {
+		t.Errorf("26.3 is sent %d registries, want the %d it synchronizes", got, want)
+	}
+
+	provider, err := NewDefaultProvider()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// One packet a registry and the tags behind them, so two more for 26.4.
+	older := provider.PacketsFor(types.ProtocolVersions.MINECRAFT_26_3)
+	newer := provider.PacketsFor(types.ProtocolVersions.MINECRAFT_26_4)
+
+	if len(older) != 32+1 || len(newer) != 34+1 {
+		t.Errorf("26.3 is sent %d packets and 26.4 %d, want %d and %d", len(older), len(newer), 32+1, 34+1)
+	}
+}
+
+// The entries the two versions share are not all the same entries, which is
+// why 26.3 keeps a data file of its own: 26.4 added to registries 26.3 has,
+// and a 26.3 client sent an entry naming something it lacks fails on it.
+func TestRegistriesFor26_3KeepTheirOwnContent(t *testing.T) {
+	entries := func(load func() ([]Registry, error), registry string) map[string]bool {
+		for _, candidate := range mustLoadRegistries(t, load) {
+			if candidate.Name != registry {
+				continue
+			}
+
+			out := make(map[string]bool, len(candidate.Entries))
+			for _, entry := range candidate.Entries {
+				out[entry.Name] = true
+			}
+
+			return out
+		}
+
+		return nil
+	}
+
+	for _, added := range []struct{ registry, entry string }{
+		{"minecraft:jukebox_song", "minecraft:flurry"},
+		{"minecraft:sulfur_cube_archetype", "minecraft:cold"},
+		{"minecraft:block_transformer", "minecraft:honeycomb"},
+	} {
+		if entries(registriesMinecraft26_3, added.registry)[added.entry] {
+			t.Errorf("26.3 is sent %s in %s, which it has never heard of", added.entry, added.registry)
+		}
+
+		if !entries(registriesMinecraft26_4, added.registry)[added.entry] {
+			t.Errorf("26.4 is not sent %s in %s, which it has", added.entry, added.registry)
+		}
+	}
+}
+
+// The tags each version asks for are its own jar's: 26.4 renamed two entity
+// type tags, added to most of the sets, and has a set 26.3 has no registry
+// for.
+func TestTagsFor26_3DeclareTheNamesThatVersionAsksFor(t *testing.T) {
+	names := func(sets []TagSet, registry string) map[string]bool {
+		for _, set := range sets {
+			if set.Registry != registry {
+				continue
+			}
+
+			out := make(map[string]bool, len(set.Tags))
+			for _, tag := range set.Tags {
+				out[tag.Name] = true
+			}
+
+			return out
+		}
+
+		return nil
+	}
+
+	olderSets := mustLoadTags(t, tagsMinecraft26_3)
+	newerSets := mustLoadTags(t, tagsMinecraft26_4)
+
+	older := names(olderSets, "minecraft:entity_type")
+	newer := names(newerSets, "minecraft:entity_type")
+
+	if older == nil || newer == nil {
+		t.Fatal("no entity type tags in one of the sets")
+	}
+
+	if !older["minecraft:freeze_immune_entity_types"] || newer["minecraft:freeze_immune_entity_types"] {
+		t.Error("minecraft:freeze_immune_entity_types should be declared to 26.3, which asks for it, and not to 26.4, which retired it")
+	}
+
+	if !newer["minecraft:immune_to_freezing"] || older["minecraft:immune_to_freezing"] {
+		t.Error("minecraft:immune_to_freezing should be declared to 26.4, which asks for it, and not to 26.3, which has never heard of it")
+	}
+
+	if names(olderSets, "minecraft:block_sound_set") != nil {
+		t.Error("26.3 is sent tags for minecraft:block_sound_set, a registry it does not have")
+	}
+
+	if !names(newerSets, "minecraft:block_sound_set")["minecraft:sounds_wooden"] {
+		t.Error("26.4 is not sent minecraft:sounds_wooden, which it asks for")
+	}
+
+	if len(olderSets) != 15 || len(newerSets) != 16 {
+		t.Errorf("26.3 is sent %d tag sets and 26.4 %d, want 15 and 16", len(olderSets), len(newerSets))
 	}
 }

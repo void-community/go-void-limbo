@@ -281,7 +281,8 @@ func (c *Client) syncStance(set func() bool) {
 // their world. The head rotation goes along whenever the move carried a
 // rotation, because the position packet's angles steer the body while the
 // head -- the part of a player everyone actually watches -- only turns for
-// the head packet.
+// the head packet on every version before 26.4, which is where the position
+// packet began to carry the head's yaw itself.
 func (c *Client) relayMove(self playerSnapshot, rotated bool) {
 	ps := c.playerSync
 	if ps == nil {
@@ -296,6 +297,7 @@ func (c *Client) relayMove(self playerSnapshot, rotated bool) {
 		Z:        self.z,
 		Yaw:      self.yaw,
 		Pitch:    self.pitch,
+		HeadYaw:  self.yaw,
 		OnGround: self.onGround,
 	})
 

@@ -61,6 +61,7 @@ var ProtocolVersions = struct {
 	MINECRAFT_26_1    ProtocolVersion
 	MINECRAFT_26_2    ProtocolVersion
 	MINECRAFT_26_3    ProtocolVersion
+	MINECRAFT_26_4    ProtocolVersion
 }{
 	ZERO: ProtocolVersion{ID: 0, Names: []string{}},
 
@@ -669,9 +670,13 @@ var ProtocolVersions = struct {
 	// moved to 777.
 	MINECRAFT_26_2: ProtocolVersion{ID: 776, Names: []string{"26.2"}},
 
-	// 26.3 is the latest version, the one everything is implemented at: see
-	// LatestProtocolVersion.
+	// 26.3 has 777 to itself, and is the last version whose login is
+	// encrypted under a secret the client picks: see ExchangesSessionKeys.
 	MINECRAFT_26_3: ProtocolVersion{ID: 777, Names: []string{"26.3"}},
+
+	// 26.4 is the latest version, the one everything is implemented at: see
+	// LatestProtocolVersion.
+	MINECRAFT_26_4: ProtocolVersion{ID: 778, Names: []string{"26.4"}},
 }
 
 // SupportedProtocolVersions is every version a client may connect on, oldest
@@ -739,6 +744,7 @@ var SupportedProtocolVersions = []ProtocolVersion{
 	ProtocolVersions.MINECRAFT_26_1,
 	ProtocolVersions.MINECRAFT_26_2,
 	ProtocolVersions.MINECRAFT_26_3,
+	ProtocolVersions.MINECRAFT_26_4,
 }
 
 // LatestProtocolVersion is the version every packet is implemented at. Older
@@ -801,6 +807,7 @@ var protocolVersionsById = map[ProtocolId]ProtocolVersion{
 	ProtocolVersions.MINECRAFT_26_1.ID:    ProtocolVersions.MINECRAFT_26_1,
 	ProtocolVersions.MINECRAFT_26_2.ID:    ProtocolVersions.MINECRAFT_26_2,
 	ProtocolVersions.MINECRAFT_26_3.ID:    ProtocolVersions.MINECRAFT_26_3,
+	ProtocolVersions.MINECRAFT_26_4.ID:    ProtocolVersions.MINECRAFT_26_4,
 }
 
 func GetProtocolVersionById(id ProtocolId) ProtocolVersion {
@@ -901,4 +908,43 @@ func (v ProtocolVersion) HasLoginPluginMessages() bool {
 // through without the challenge: see CompleteEncryption.
 func (v ProtocolVersion) MaySignEncryptionChallenge() bool {
 	return IsSupportedProtocolVersion(v) && v.ID >= ProtocolVersions.MINECRAFT_1_19.ID && v.ID < ProtocolVersions.MINECRAFT_1_19_3.ID
+}
+
+// ExchangesSessionKeys reports whether a client on this version encrypts its
+// login by agreeing on keys with the server rather than by picking a secret
+// and sending it under the server's RSA key. 26.4 is where the exchange
+// appeared, and it replaced the older one outright: the server sends an X25519
+// key and a salt, the client answers with a key of its own and a digest
+// proving both ends derived the same keys, and the cipher goes on only once
+// the server has said so and the client has acknowledged it. A client before
+// it has none of those packets, and one from it on has no encryption request
+// to answer, so the two logins share nothing but the session server they end
+// at: see handlers.askForEncryption.
+func (v ProtocolVersion) ExchangesSessionKeys() bool {
+	return v.ID >= ProtocolVersions.MINECRAFT_26_4.ID
+}
+
+// ExpectsServerBrand reports whether a client on this version has to be told
+// the server's brand, which a vanilla server names in a custom payload at the
+// start of the configuration phase. Every client shows the brand on its debug
+// screen, and every one before 26.4 shows a server that never sent one as
+// "null". 26.4's debug screen builds the line out of the brand itself, and a
+// brand that was never sent is a null it dereferences: the client crashes the
+// moment the screen is opened. So a client from 26.4 on is sent one, and the
+// versions before it are left as they were. See
+// handlers.HandleLoginAcknowledgedServerboundPacket.
+func (v ProtocolVersion) ExpectsServerBrand() bool {
+	return v.ID >= ProtocolVersions.MINECRAFT_26_4.ID
+}
+
+// DefersCompression reports whether a client on this version starts framing
+// for compression at the end of the login rather than the moment it is told
+// the threshold. Every version from 1.8 through 26.3 switches on reading the
+// set compression packet, so the login success after it is already framed
+// that way. 26.4 only notes the threshold there: its login success names
+// compression among the options to apply, the client frames its
+// acknowledgement the old way and everything after it the new one, and the
+// server switches on reading that acknowledgement. See handlers.completeLogin.
+func (v ProtocolVersion) DefersCompression() bool {
+	return v.ID >= ProtocolVersions.MINECRAFT_26_4.ID
 }

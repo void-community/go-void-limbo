@@ -36,6 +36,7 @@ func TestLoginSuccessClientboundPacketEncode(t *testing.T) {
 			},
 		},
 		SessionId: "11121314-1516-1718-191a-1b1c1d1e1f20",
+		Options:   ConnectionOptionCompression,
 	}
 
 	want := []byte{
@@ -52,6 +53,7 @@ func TestLoginSuccessClientboundPacketEncode(t *testing.T) {
 		0x00,
 		0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
 		0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20,
+		0x02, // the options: compression starts with this packet
 	}
 
 	if got := encodeLoginSuccess(t, p); !bytes.Equal(got, want) {
@@ -81,7 +83,7 @@ func TestLoginSuccessClientboundPacketString(t *testing.T) {
 		SessionId: "11121314-1516-1718-191a-1b1c1d1e1f20",
 	}
 
-	want := "LoginSuccessClientboundPacket{Profile:GameProfile{Uuid:01020304-0506-0708-090a-0b0c0d0e0f10 Username:Steve Properties:[ProfileProperty{Name:textures Value:skin}]} SessionId:11121314-1516-1718-191a-1b1c1d1e1f20}"
+	want := "LoginSuccessClientboundPacket{Profile:GameProfile{Uuid:01020304-0506-0708-090a-0b0c0d0e0f10 Username:Steve Properties:[ProfileProperty{Name:textures Value:skin}]} SessionId:11121314-1516-1718-191a-1b1c1d1e1f20 Options:0}"
 	if got := p.String(); got != want {
 		t.Errorf("String() = %q, want %q", got, want)
 	}

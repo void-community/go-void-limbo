@@ -61,6 +61,7 @@ func TestGetProtocolVersionById(t *testing.T) {
 		{"minecraft_26_1", ProtocolVersions.MINECRAFT_26_1.ID, ProtocolVersions.MINECRAFT_26_1},
 		{"minecraft_26_2", ProtocolVersions.MINECRAFT_26_2.ID, ProtocolVersions.MINECRAFT_26_2},
 		{"minecraft_26_3", ProtocolVersions.MINECRAFT_26_3.ID, ProtocolVersions.MINECRAFT_26_3},
+		{"minecraft_26_4", ProtocolVersions.MINECRAFT_26_4.ID, ProtocolVersions.MINECRAFT_26_4},
 		{"unknown falls back to zero", 9999, ProtocolVersions.ZERO},
 	}
 
@@ -89,13 +90,13 @@ func TestSupportedProtocolVersionsAreOldestFirst(t *testing.T) {
 }
 
 func TestNextProtocolVersion(t *testing.T) {
-	next, ok := NextProtocolVersion(ProtocolVersions.MINECRAFT_26_2)
+	next, ok := NextProtocolVersion(ProtocolVersions.MINECRAFT_26_3)
 	if !ok {
-		t.Fatal("expected a version above 26.2")
+		t.Fatal("expected a version above 26.3")
 	}
 
-	if next.ID != ProtocolVersions.MINECRAFT_26_3.ID {
-		t.Errorf("expected 26.3 above 26.2, got %d", next.ID)
+	if next.ID != ProtocolVersions.MINECRAFT_26_4.ID {
+		t.Errorf("expected 26.4 above 26.3, got %d", next.ID)
 	}
 
 	if _, ok := NextProtocolVersion(LatestProtocolVersion); ok {
@@ -108,7 +109,16 @@ func TestNextProtocolVersion(t *testing.T) {
 }
 
 func TestPreviousProtocolVersion(t *testing.T) {
-	previous, ok := PreviousProtocolVersion(ProtocolVersions.MINECRAFT_26_3)
+	previous, ok := PreviousProtocolVersion(ProtocolVersions.MINECRAFT_26_4)
+	if !ok {
+		t.Fatal("expected a version below 26.4")
+	}
+
+	if previous.ID != ProtocolVersions.MINECRAFT_26_3.ID {
+		t.Errorf("expected 26.3 below 26.4, got %d", previous.ID)
+	}
+
+	previous, ok = PreviousProtocolVersion(ProtocolVersions.MINECRAFT_26_3)
 	if !ok {
 		t.Fatal("expected a version below 26.3")
 	}
@@ -453,5 +463,43 @@ func TestMaySignEncryptionChallenge(t *testing.T) {
 
 	if ProtocolVersions.ZERO.MaySignEncryptionChallenge() {
 		t.Error("protocol zero may sign the encryption challenge, want a connection with no version yet to be able to do nothing")
+	}
+}
+
+// 26.4 is where the three things below began, and every version this server
+// speaks is on one side of it or the other: a login encrypted by a key
+// exchange, compression that starts with the login success, and a debug
+// screen that cannot do without the server's brand.
+func TestWhat26_4BeganStartsAt26_4(t *testing.T) {
+	gates := map[string]func(ProtocolVersion) bool{
+		"exchanges session keys": ProtocolVersion.ExchangesSessionKeys,
+		"defers compression":     ProtocolVersion.DefersCompression,
+		"expects a server brand": ProtocolVersion.ExpectsServerBrand,
+	}
+
+	for name, gate := range gates {
+		for _, version := range SupportedProtocolVersions {
+			want := version.ID >= ProtocolVersions.MINECRAFT_26_4.ID
+
+			if got := gate(version); got != want {
+				t.Errorf("protocol %d %s = %t, want %t", version.ID, name, got, want)
+			}
+		}
+
+		if !gate(ProtocolVersions.MINECRAFT_26_4) {
+			t.Errorf("26.4 %s = false, want the version it began at to do it", name)
+		}
+
+		if gate(ProtocolVersions.MINECRAFT_26_3) {
+			t.Errorf("26.3 %s = true, want the last version before it left alone", name)
+		}
+
+		if gate(ProtocolVersions.ZERO) {
+			t.Errorf("protocol zero %s = true, want a connection with no version yet to be asked for nothing new", name)
+		}
+	}
+
+	if LatestProtocolVersion.ID != ProtocolVersions.MINECRAFT_26_4.ID {
+		t.Errorf("the latest version is %d, want 26.4's %d", LatestProtocolVersion.ID, ProtocolVersions.MINECRAFT_26_4.ID)
 	}
 }

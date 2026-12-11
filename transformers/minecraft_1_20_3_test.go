@@ -37,11 +37,11 @@ func TestDowngradeAddEntityTo1_20_2RenumbersThePlayer(t *testing.T) {
 		Z:            3,
 	}
 
-	sent := encodeAddEntity(t, &packet)
+	sent := encodeClientbound(t, &packet)
 	got := runTransformer(t, DowngradeAddEntityTo1_20_2, sent)
 
 	packet.EntityTypeId = playerEntityType1_20_2
-	want := encodeAddEntity(t, &packet)
+	want := encodeClientbound(t, &packet)
 
 	if !bytes.Equal(got, want) {
 		t.Errorf("to 1.20.2 = % x\nwant = % x", got, want)

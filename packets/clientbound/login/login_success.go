@@ -9,10 +9,18 @@ import (
 type LoginSuccessClientboundPacket struct {
 	Profile   types.GameProfile
 	SessionId string
+
+	// Options is what the connection starts doing once this packet is
+	// acknowledged, as the bits ApplyOptionsClientboundPacket spells. 26.4 is
+	// where the field appeared, and compression is the one option that goes
+	// here: a client on it was only told the threshold earlier, and starts
+	// framing for it with this. No version before reads the byte, and the
+	// 26.4 step takes it off.
+	Options byte
 }
 
 func (p *LoginSuccessClientboundPacket) String() string {
-	return fmt.Sprintf("LoginSuccessClientboundPacket{Profile:%s SessionId:%s}", p.Profile, p.SessionId)
+	return fmt.Sprintf("LoginSuccessClientboundPacket{Profile:%s SessionId:%s Options:%d}", p.Profile, p.SessionId, p.Options)
 }
 
 func (p *LoginSuccessClientboundPacket) Encode(minecraftStream *streams.MinecraftStream) error {
@@ -55,5 +63,10 @@ func (p *LoginSuccessClientboundPacket) Encode(minecraftStream *streams.Minecraf
 		}
 	}
 
-	return minecraftStream.WriteUuid(p.SessionId)
+	err = minecraftStream.WriteUuid(p.SessionId)
+	if err != nil {
+		return err
+	}
+
+	return minecraftStream.WriteByte(p.Options)
 }

@@ -59,18 +59,13 @@ type SpawnInfo struct {
 	// from its type. It has to be one of the names the login packet lists.
 	Dimension string
 
-	// HashedSeed is used by the client only to place biome noise, which a
-	// limbo without terrain has none of.
-	HashedSeed int64
-
 	GameMode types.GameMode
 
 	// PreviousGameMode is GameModeNone on a fresh join, since there is no
 	// earlier mode to return to.
 	PreviousGameMode types.GameMode
 
-	IsDebug bool
-	IsFlat  bool
+	IsFlat bool
 
 	// DeathLocation is where the client last died, nil when it has not. The
 	// client points its recovery compass at it.
@@ -86,8 +81,8 @@ func (s SpawnInfo) String() string {
 		deathLocation = s.DeathLocation.String()
 	}
 
-	return fmt.Sprintf("SpawnInfo{DimensionTypeId:%d Dimension:%s HashedSeed:%d GameMode:%s PreviousGameMode:%s IsDebug:%t IsFlat:%t DeathLocation:%s PortalCooldown:%d SeaLevel:%d}",
-		s.DimensionTypeId, s.Dimension, s.HashedSeed, s.GameMode, s.PreviousGameMode, s.IsDebug, s.IsFlat, deathLocation, s.PortalCooldown, s.SeaLevel)
+	return fmt.Sprintf("SpawnInfo{DimensionTypeId:%d Dimension:%s GameMode:%s PreviousGameMode:%s IsFlat:%t DeathLocation:%s PortalCooldown:%d SeaLevel:%d}",
+		s.DimensionTypeId, s.Dimension, s.GameMode, s.PreviousGameMode, s.IsFlat, deathLocation, s.PortalCooldown, s.SeaLevel)
 }
 
 func (s SpawnInfo) encode(ms *streams.MinecraftStream) error {
@@ -99,10 +94,11 @@ func (s SpawnInfo) encode(ms *streams.MinecraftStream) error {
 		return err
 	}
 
-	if err := ms.WriteLong(s.HashedSeed); err != nil {
-		return err
-	}
-
+	// 26.4 took the hashed seed out from between the dimension and the mode,
+	// and the debug flag from in front of the flat one: the client no longer
+	// places biome noise by the one or draws the debug world by the other.
+	// Every version before reads both, and the 26.4 step puts them back, as
+	// zero and as false.
 	if err := ms.WriteVarInt(int32(s.GameMode)); err != nil {
 		return err
 	}
@@ -118,10 +114,6 @@ func (s SpawnInfo) encode(ms *streams.MinecraftStream) error {
 	}
 
 	if err := ms.WriteVarInt(previous); err != nil {
-		return err
-	}
-
-	if err := ms.WriteBoolean(s.IsDebug); err != nil {
 		return err
 	}
 

@@ -8,23 +8,14 @@ import (
 	"github.com/Shonz1/go-void-limbo/streams"
 )
 
-// encodeAddEntity produces the body the server actually sends, at the latest
-// version, which is what every downgrade below is fed.
+// encodeAddEntity is the add entity packet as a 26.3 client is sent it: what
+// the packet writes at 26.4, carried one step down. It is the input every
+// downgrade below the 26.4 step starts from, which is why that step is folded
+// in here rather than repeated by every test that needs the body.
 func encodeAddEntity(t *testing.T, packet *play.AddEntityClientboundPacket) []byte {
 	t.Helper()
 
-	buf := new(bytes.Buffer)
-	stream := streams.NewMinecraftStreamFromBuffer(buf)
-
-	if err := packet.Encode(stream); err != nil {
-		t.Fatalf("Encode() error = %v", err)
-	}
-
-	if err := stream.Flush(); err != nil {
-		t.Fatalf("Flush() error = %v", err)
-	}
-
-	return buf.Bytes()
+	return runTransformer(t, DowngradeAddEntityTo26_3, encodeClientbound(t, packet))
 }
 
 func runTransformer(t *testing.T, transformer func(in, out *streams.MinecraftStream) error, body []byte) []byte {
@@ -165,7 +156,9 @@ func TestDowngradeAddEntityRefusesAnEntityItDoesNotKnow(t *testing.T) {
 		EntityTypeId: 1,
 	}
 
-	body := encodeAddEntity(t, notAPlayer)
+	// Encoded as it is rather than carried down the 26.4 step, which would
+	// refuse the type before the step under test saw it.
+	body := encodeClientbound(t, notAPlayer)
 
 	in := streams.NewMinecraftStreamFromBuffer(bytes.NewBuffer(body))
 	out := streams.NewMinecraftStreamFromBuffer(new(bytes.Buffer))

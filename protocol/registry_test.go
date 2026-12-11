@@ -1242,3 +1242,125 @@ func TestProtocol4IsNumberedAs5(t *testing.T) {
 		t.Errorf("the downgrades registered at 1.7.6 are %v, want the spawn player alone", downgraded)
 	}
 }
+
+// 26.4 numbers everything it reads as 26.3 does, and everything it is sent
+// in play one higher but the add entity, behind which it put a packet of its
+// own. What the two do not share is the login's encryption: 26.3 has the
+// request and the response, 26.4 the key exchange's four packets, and neither
+// has an id for the other's. The brand is 26.4's alone because nothing older
+// is sent one. Four packets are laid out differently on the way down, and
+// none on the way up.
+func TestProtocol778IsNumberedAs777ButForThePlayPhaseAndTheLoginItEncryptsItsOwnWay(t *testing.T) {
+	older, newer := types.ProtocolVersions.MINECRAFT_26_3.ID, types.ProtocolVersions.MINECRAFT_26_4.ID
+
+	onlyOlder := map[reflect.Type]bool{
+		reflect.TypeOf(login.EncryptionResponseServerboundPacket{}):           true,
+		reflect.TypeOf(clientboundLogin.EncryptionRequestClientboundPacket{}): true,
+	}
+
+	onlyNewer := map[reflect.Type]types.PacketId{
+		reflect.TypeOf(login.KeyServerboundPacket{}):                              0x01,
+		reflect.TypeOf(login.OptionsAppliedServerboundPacket{}):                   0x05,
+		reflect.TypeOf(clientboundLogin.KeyClientboundPacket{}):                   0x01,
+		reflect.TypeOf(clientboundLogin.ApplyOptionsClientboundPacket{}):          0x06,
+		reflect.TypeOf(clientboundConfiguration.CustomPayloadClientboundPacket{}): 0x01,
+	}
+
+	seen := map[reflect.Type]bool{}
+
+	check := func(name string, packetType reflect.Type, ids packetIds, shift types.PacketId) {
+		olderId, olderOk := ids[older]
+		newerId, newerOk := ids[newer]
+
+		switch {
+		case onlyOlder[packetType]:
+			seen[packetType] = true
+
+			if !olderOk || newerOk {
+				t.Errorf("%s: 26.3 has an id (%t) and 26.4 has one (%t), want it on 26.3 alone", name, olderOk, newerOk)
+			}
+		case onlyNewer[packetType] != 0:
+			seen[packetType] = true
+
+			if olderOk || !newerOk || newerId != onlyNewer[packetType] {
+				t.Errorf("%s: 26.3 has an id (%t) and 26.4 has %#x (%t), want it on 26.4 alone at %#x", name, olderOk, newerId, newerOk, onlyNewer[packetType])
+			}
+		case !olderOk && !newerOk:
+			// A packet of the versions further down, which neither has.
+		case olderOk != newerOk || newerId != olderId+shift:
+			t.Errorf("%s: 26.4 has id %#x (%t), want 26.3's %#x (%t) and %d more", name, newerId, newerOk, olderId, olderOk, shift)
+		}
+	}
+
+	for _, packet := range serverboundPackets {
+		check(packet.packet.Name(), packet.packet, packet.ids, 0)
+	}
+
+	addEntity := reflect.TypeOf(clientboundPlay.AddEntityClientboundPacket{})
+
+	for _, packet := range clientboundPackets {
+		shift := types.PacketId(0)
+		if packet.phase == types.PhasePlay && packet.packet != addEntity {
+			shift = 1
+		}
+
+		check(packet.packet.Name(), packet.packet, packet.ids, shift)
+	}
+
+	if len(seen) != len(onlyOlder)+len(onlyNewer) {
+		t.Errorf("found %d of the %d packets only one of the two versions has", len(seen), len(onlyOlder)+len(onlyNewer))
+	}
+
+	registry := NewDefaultRegistry(nil)
+
+	for key := range registry.upgrades {
+		if key.ProtocolID == older {
+			t.Errorf("%s is upgraded from 26.3, want nothing a 26.3 client sends laid out differently", key.PacketType.Name())
+		}
+	}
+
+	downgraded := map[reflect.Type]bool{}
+	for key := range registry.downgrades {
+		if key.ProtocolID == newer {
+			downgraded[key.PacketType] = true
+		}
+	}
+
+	wantDowngraded := map[reflect.Type]bool{
+		reflect.TypeOf(clientboundLogin.LoginSuccessClientboundPacket{}):      true,
+		reflect.TypeOf(clientboundPlay.LoginClientboundPacket{}):              true,
+		reflect.TypeOf(clientboundPlay.AddEntityClientboundPacket{}):          true,
+		reflect.TypeOf(clientboundPlay.EntityPositionSyncClientboundPacket{}): true,
+	}
+
+	if !reflect.DeepEqual(downgraded, wantDowngraded) {
+		t.Errorf("the downgrades registered at 26.4 are %v, want the login success, the play login, the add entity and the entity position sync", downgraded)
+	}
+
+	// The entity position sync comes out of the step four bytes shorter, under
+	// the id one lower: the head's yaw is what 26.3 has no field for.
+	sync := &clientboundPlay.EntityPositionSyncClientboundPacket{EntityId: 2, X: 1, Y: 2, Z: 3, Yaw: 90, HeadYaw: 90, OnGround: true}
+
+	latest, err := registry.EncodeClientbound(types.PhasePlay, types.ProtocolVersions.MINECRAFT_26_4, sync)
+	if err != nil {
+		t.Fatalf("EncodeClientbound() error: %v", err)
+	}
+
+	previous, err := registry.EncodeClientbound(types.PhasePlay, types.ProtocolVersions.MINECRAFT_26_3, sync)
+	if err != nil {
+		t.Fatalf("EncodeClientbound() error: %v", err)
+	}
+
+	if latest[0] != 0x24 || previous[0] != 0x23 || len(previous) != len(latest)-4 {
+		t.Errorf("the entity position sync is % x on 26.4 and % x on 26.3, want ids 0x24 and 0x23 and four bytes fewer", latest, previous)
+	}
+
+	// A packet of one login is refused on the version that has the other.
+	if _, err := registry.EncodeClientbound(types.PhaseLogin, types.ProtocolVersions.MINECRAFT_26_4, &clientboundLogin.EncryptionRequestClientboundPacket{}); err == nil {
+		t.Error("an encryption request was encoded for 26.4, which has no packet for one")
+	}
+
+	if _, err := registry.EncodeClientbound(types.PhaseLogin, types.ProtocolVersions.MINECRAFT_26_3, &clientboundLogin.KeyClientboundPacket{}); err == nil {
+		t.Error("a key packet was encoded for 26.3, which has no packet for one")
+	}
+}

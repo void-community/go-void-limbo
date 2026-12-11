@@ -107,6 +107,38 @@ type fakeClient struct {
 	encryptedAfter   int
 	completeErr      error
 
+	// exchangeSalt is what the real client hands back, beside publicKey, to put
+	// in a key packet, and beginExchangeErr is a connection that could not.
+	// completedExchangeKeys and completedExchangeSignatures record the two
+	// fields of every key packet that got as far as the connection, and
+	// appliedEncryption how often it was put under the keys, with how many
+	// packets had been written by then: the client decrypts everything after
+	// the apply options packet, and encrypts everything after its answer.
+	exchangeSalt                int64
+	exchangeBegins              int
+	beginExchangeErr            error
+	completedExchangeKeys       [][]byte
+	completedExchangeSignatures [][]byte
+	completeExchangeErr         error
+	appliedEncryption           int
+	appliedEncryptionAfter      int
+	applyEncryptionErr          error
+
+	// announcedThresholds records every threshold announced without being
+	// applied, announcedAfter how many packets had been written by then, and
+	// appliedCompression how often the announced threshold was then applied.
+	announcedThresholds     []int32
+	announcedAfter          int
+	appliedCompression      int
+	appliedCompressionAfter int
+	applyCompressionErr     error
+
+	// loginSucceeded says a login success has been written, as the real
+	// client keeps it, or is set by a test that starts from a login already
+	// settled.
+	loginSucceeded bool
+	loginStarted   bool
+
 	// serverStatus is what the real client would answer a ping with. The handler
 	// has no say in any of it, so a status the tests can recognize is enough to
 	// tell a response built from the connection's own from one built from
@@ -198,6 +230,23 @@ func (c *fakeClient) SetProfile(profile types.GameProfile) { c.profile = profile
 func (c *fakeClient) WritePacket(packet types.ClientboundPacket) error {
 	c.written = append(c.written, packet)
 	c.writePhases = append(c.writePhases, c.phase)
+
+	if _, ok := packet.(*clientboundLogin.LoginSuccessClientboundPacket); ok {
+		c.loginSucceeded = true
+	}
+
+	return nil
+}
+
+func (c *fakeClient) LoginSucceeded() bool { return c.loginSucceeded }
+
+func (c *fakeClient) BeginLogin() error {
+	if c.loginStarted {
+		return errors.New("the login was already started")
+	}
+
+	c.loginStarted = true
+
 	return nil
 }
 
@@ -210,6 +259,60 @@ func (c *fakeClient) EnableCompression(threshold int32) error {
 
 	c.compressionThresholds = append(c.compressionThresholds, threshold)
 	c.compressionAfter = len(c.written)
+
+	return nil
+}
+
+func (c *fakeClient) AnnounceCompression(threshold int32) error {
+	if c.compressionErr != nil {
+		return c.compressionErr
+	}
+
+	c.announcedThresholds = append(c.announcedThresholds, threshold)
+	c.announcedAfter = len(c.written)
+
+	return nil
+}
+
+func (c *fakeClient) ApplyCompression() error {
+	if c.applyCompressionErr != nil {
+		return c.applyCompressionErr
+	}
+
+	c.appliedCompression++
+	c.appliedCompressionAfter = len(c.written)
+
+	return nil
+}
+
+func (c *fakeClient) BeginKeyExchange() (int64, []byte, error) {
+	if c.beginExchangeErr != nil {
+		return 0, nil, c.beginExchangeErr
+	}
+
+	c.exchangeBegins++
+
+	return c.exchangeSalt, c.publicKey, nil
+}
+
+func (c *fakeClient) CompleteKeyExchange(publicKey, signature []byte) error {
+	if c.completeExchangeErr != nil {
+		return c.completeExchangeErr
+	}
+
+	c.completedExchangeKeys = append(c.completedExchangeKeys, publicKey)
+	c.completedExchangeSignatures = append(c.completedExchangeSignatures, signature)
+
+	return nil
+}
+
+func (c *fakeClient) ApplyEncryption() error {
+	if c.applyEncryptionErr != nil {
+		return c.applyEncryptionErr
+	}
+
+	c.appliedEncryption++
+	c.appliedEncryptionAfter = len(c.written)
 
 	return nil
 }
@@ -550,12 +653,19 @@ func TestHandleLoginStartServerboundPacketFinishesALoginWithoutEncryption(t *tes
 		t.Errorf("asked the session server %d times, want a login nobody can vouch for left alone", client.authenticateCalls)
 	}
 
-	if !slices.Equal(client.compressionThresholds, []int32{compressionThreshold}) {
-		t.Errorf("enabled compression at %v, want the threshold announced once at %d", client.compressionThresholds, compressionThreshold)
+	// A client on the latest version is told the threshold and frames nothing
+	// for it until its login success is acknowledged, so the threshold is
+	// announced rather than enabled, and still ahead of any reply.
+	if !slices.Equal(client.announcedThresholds, []int32{compressionThreshold}) || len(client.compressionThresholds) != 0 {
+		t.Errorf("announced compression at %v and enabled it at %v, want the threshold announced once at %d and not enabled", client.announcedThresholds, client.compressionThresholds, compressionThreshold)
 	}
 
-	if client.compressionAfter != 0 {
-		t.Errorf("enabled compression after %d packets, want it announced before any reply", client.compressionAfter)
+	if client.announcedAfter != 0 {
+		t.Errorf("announced compression after %d packets, want it announced before any reply", client.announcedAfter)
+	}
+
+	if client.appliedCompression != 0 {
+		t.Errorf("applied compression %d times, want it left for the login acknowledgement", client.appliedCompression)
 	}
 
 	if len(client.written) != 1 {
@@ -632,12 +742,19 @@ func TestHandleLoginStartServerboundPacketFinishesTheLoginTheProxyForwarded(t *t
 		t.Errorf("asked the session server %d times, want a login the proxy already asked about left alone", client.authenticateCalls)
 	}
 
-	if !slices.Equal(client.compressionThresholds, []int32{compressionThreshold}) {
-		t.Errorf("enabled compression at %v, want the threshold announced once at %d", client.compressionThresholds, compressionThreshold)
+	// A client on the latest version is told the threshold and frames nothing
+	// for it until its login success is acknowledged, so the threshold is
+	// announced rather than enabled, and still ahead of any reply.
+	if !slices.Equal(client.announcedThresholds, []int32{compressionThreshold}) || len(client.compressionThresholds) != 0 {
+		t.Errorf("announced compression at %v and enabled it at %v, want the threshold announced once at %d and not enabled", client.announcedThresholds, client.compressionThresholds, compressionThreshold)
 	}
 
-	if client.compressionAfter != 0 {
-		t.Errorf("enabled compression after %d packets, want it announced before any reply", client.compressionAfter)
+	if client.announcedAfter != 0 {
+		t.Errorf("announced compression after %d packets, want it announced before any reply", client.announcedAfter)
+	}
+
+	if client.appliedCompression != 0 {
+		t.Errorf("applied compression %d times, want it left for the login acknowledgement", client.appliedCompression)
 	}
 
 	if len(client.written) != 1 {
@@ -794,8 +911,19 @@ func TestHandleLoginPluginResponseServerboundPacketFinishesTheLoginTheProxySigne
 		t.Errorf("checked payloads %q, want the one the answer carried", client.completedForwardingPayloads)
 	}
 
-	if !slices.Equal(client.compressionThresholds, []int32{compressionThreshold}) {
-		t.Errorf("enabled compression at %v, want the threshold announced once at %d", client.compressionThresholds, compressionThreshold)
+	// A client on the latest version is told the threshold and frames nothing
+	// for it until its login success is acknowledged, so the threshold is
+	// announced rather than enabled, and still ahead of any reply.
+	if !slices.Equal(client.announcedThresholds, []int32{compressionThreshold}) || len(client.compressionThresholds) != 0 {
+		t.Errorf("announced compression at %v and enabled it at %v, want the threshold announced once at %d and not enabled", client.announcedThresholds, client.compressionThresholds, compressionThreshold)
+	}
+
+	if client.announcedAfter != 0 {
+		t.Errorf("announced compression after %d packets, want it announced before any reply", client.announcedAfter)
+	}
+
+	if client.appliedCompression != 0 {
+		t.Errorf("applied compression %d times, want it left for the login acknowledgement", client.appliedCompression)
 	}
 
 	if len(client.written) != 1 {
@@ -1140,7 +1268,7 @@ func TestHandleEncryptionResponseServerboundPacketAuthenticatesAndWritesLoginSuc
 		Properties: []types.ProfileProperty{{Name: "textures", Value: "a skin", Signature: &signature}},
 	}
 
-	client := &fakeClient{protocolVersion: types.LatestProtocolVersion, phase: types.PhaseLogin, profile: claimed, authenticated: authenticated}
+	client := &fakeClient{protocolVersion: types.ProtocolVersions.MINECRAFT_26_3, phase: types.PhaseLogin, profile: claimed, authenticated: authenticated}
 	packet := &login.EncryptionResponseServerboundPacket{SharedSecret: []byte("an encrypted secret"), VerifyToken: []byte("an encrypted token")}
 
 	if err := HandleEncryptionResponseServerboundPacket(client, packet); err != nil {
@@ -1256,7 +1384,7 @@ func TestHandleLoginAcknowledgedServerboundPacketFinishesConfiguration(t *testin
 		clientboundConfiguration.NewRegistryDataClientboundPacket("minecraft:dimension_type", []byte{0x01}),
 		clientboundConfiguration.NewRegistryDataClientboundPacket("minecraft:worldgen/biome", []byte{0x02}),
 	}
-	client := &fakeClient{phase: types.PhaseLogin, registryPackets: registries}
+	client := &fakeClient{phase: types.PhaseLogin, loginSucceeded: true, registryPackets: registries}
 
 	if err := HandleLoginAcknowledgedServerboundPacket(client, &login.LoginAcknowledgedServerboundPacket{}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1612,6 +1740,14 @@ func TestHandlersRejectUnexpectedPacketType(t *testing.T) {
 	}
 
 	if err := HandleLoginPluginResponseServerboundPacket(client, &handshake.HandshakeServerboundPacket{}); err == nil {
+		t.Error("expected an error for a mismatched packet type")
+	}
+
+	if err := HandleKeyServerboundPacket(client, &handshake.HandshakeServerboundPacket{}); err == nil {
+		t.Error("expected an error for a mismatched packet type")
+	}
+
+	if err := HandleOptionsAppliedServerboundPacket(client, &handshake.HandshakeServerboundPacket{}); err == nil {
 		t.Error("expected an error for a mismatched packet type")
 	}
 

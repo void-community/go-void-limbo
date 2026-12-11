@@ -325,3 +325,103 @@ func TestEnableEncryptionFlushesWhatWasWrittenPlain(t *testing.T) {
 		t.Errorf("the connection carried % x, want the bytes written before the cipher left plain", got)
 	}
 }
+
+// A login that agreed its keys encrypts each direction under a key and a
+// vector of its own. The keys, the vectors and the ciphertext here came out of
+// the 26.4 client's own classes, so what is checked is that this cipher is the
+// one that client runs, in the direction it runs it.
+func TestEnableEncryptionWithKeysEncryptsEachDirectionUnderItsOwn(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+
+	if err := client.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	serverToClient := StreamCipherKey{
+		Key: mustDecodeHex(t, "7df4be8afd29198becc3a19e4c4facd8"),
+		Iv:  mustDecodeHex(t, "923fc37172afb1ed4da3b9be0a9bf050"),
+	}
+	clientToServer := StreamCipherKey{
+		Key: mustDecodeHex(t, "48f5da2114946619a7deb78e46ea9164"),
+		Iv:  mustDecodeHex(t, "783c3569776fea1805636fd43275953b"),
+	}
+
+	plaintext := []byte("hello, limbo: 0123456789abcdef")
+	ciphertext := mustDecodeHex(t, "ee6829c8a3c38651973c3aec374f879575019ed874588c8ec0a429b24f2b")
+
+	stream := NewMinecraftStreamFromNetConn(server)
+
+	if err := stream.EnableEncryptionWithKeys(clientToServer, serverToClient); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	written := make(chan error, 1)
+
+	go func() {
+		if err := stream.WriteBytes(plaintext); err != nil {
+			written <- err
+
+			return
+		}
+
+		written <- stream.Flush()
+	}()
+
+	onTheWire := make([]byte, len(ciphertext))
+	if _, err := io.ReadFull(client, onTheWire); err != nil {
+		t.Fatalf("reading from the connection: %v", err)
+	}
+
+	if err := <-written; err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if !bytes.Equal(onTheWire, ciphertext) {
+		t.Errorf("wrote % x, want % x", onTheWire, ciphertext)
+	}
+
+	// The other direction, encrypted the way the client would.
+	block, err := aes.NewCipher(clientToServer.Key)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	encrypted := make([]byte, len(plaintext))
+	newCfb8(block, clientToServer.Iv, false).XORKeyStream(encrypted, plaintext)
+
+	go func() {
+		if _, err := client.Write(encrypted); err != nil {
+			t.Errorf("writing to the connection: %v", err)
+		}
+	}()
+
+	read, err := stream.ReadBytes(int32(len(plaintext)))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if !bytes.Equal(read, plaintext) {
+		t.Errorf("read %q, want %q", read, plaintext)
+	}
+}
+
+func TestEnableEncryptionWithKeysRefusesAVectorOfTheWrongLength(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+
+	stream := NewMinecraftStreamFromNetConn(server)
+
+	good := StreamCipherKey{Key: bytes.Repeat([]byte{0x01}, 16), Iv: bytes.Repeat([]byte{0x02}, 16)}
+	short := StreamCipherKey{Key: bytes.Repeat([]byte{0x01}, 16), Iv: []byte{0x02}}
+
+	if err := stream.EnableEncryptionWithKeys(good, short); err == nil {
+		t.Error("error = nil, want a short initialization vector refused")
+	}
+
+	if err := stream.EnableEncryptionWithKeys(short, good); err == nil {
+		t.Error("error = nil, want a short initialization vector refused")
+	}
+}

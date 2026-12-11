@@ -52,6 +52,37 @@ var KeyPair = sync.OnceValue(func() *auth.KeyPair {
 	return keyPair
 })
 
+// ExchangeKey is the server's half of a 26.4 key exchange, generated once for
+// the whole test run as the RSA key above is.
+var ExchangeKey = sync.OnceValue(func() *auth.ExchangeKey {
+	exchangeKey, err := auth.NewExchangeKey()
+	if err != nil {
+		panic(err)
+	}
+
+	return exchangeKey
+})
+
+// JoinExchange is what a 26.4 client does with a key packet: it makes a key of
+// its own and derives the session keys from the server's. What it hands back
+// is the key to answer with and the keys themselves, whose integrity digest is
+// the other half of the answer.
+func JoinExchange(t *testing.T, protocol types.ProtocolId, salt int64, name string, serverKey []byte) ([]byte, *auth.SessionKeys) {
+	t.Helper()
+
+	clientKey, err := auth.NewExchangeKey()
+	if err != nil {
+		t.Fatalf("generating the client's exchange key: %v", err)
+	}
+
+	keys, err := clientKey.SessionKeysAsClient(int32(protocol), salt, true, name, serverKey)
+	if err != nil {
+		t.Fatalf("deriving the client's session keys: %v", err)
+	}
+
+	return clientKey.PublicKey(), keys
+}
+
 // EncryptForServer is what a client does to the two fields of its encryption
 // response: each one under the server's public key, with the padding the
 // client's cipher uses.
@@ -91,6 +122,23 @@ func NewCipher(t *testing.T, secret []byte, decrypt bool) *Cipher {
 
 	register := make([]byte, len(secret))
 	copy(register, secret)
+
+	return &Cipher{block: block, register: register, keyStream: make([]byte, block.BlockSize()), decrypt: decrypt}
+}
+
+// NewCipherWithIv is NewCipher for a connection whose keys were exchanged,
+// where each direction has a key of its own and starts from a vector that is
+// not the key.
+func NewCipherWithIv(t *testing.T, key, iv []byte, decrypt bool) *Cipher {
+	t.Helper()
+
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatalf("keying the cipher: %v", err)
+	}
+
+	register := make([]byte, len(iv))
+	copy(register, iv)
 
 	return &Cipher{block: block, register: register, keyStream: make([]byte, block.BlockSize()), decrypt: decrypt}
 }
@@ -274,6 +322,17 @@ type LoginPeer struct {
 func (p *LoginPeer) Encrypt(secret []byte) {
 	p.encrypter = NewCipher(p.T, secret, false)
 	p.decrypter = NewCipher(p.T, secret, true)
+}
+
+// EncryptWithKeys turns the connection cipher on under the keys of a 26.4 key
+// exchange, as a client does around its acknowledgement of the apply options
+// packet: what it reads is under the server's direction and what it writes is
+// under its own.
+func (p *LoginPeer) EncryptWithKeys(keys *auth.SessionKeys) {
+	serverToClient, clientToServer := keys.InitializationVectors()
+
+	p.encrypter = NewCipherWithIv(p.T, keys.ClientToServerKey(), clientToServer, false)
+	p.decrypter = NewCipherWithIv(p.T, keys.ServerToClientKey(), serverToClient, true)
 }
 
 func (p *LoginPeer) WritePacket(body []byte) {
